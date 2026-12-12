@@ -176,6 +176,9 @@ impl AudioManager {
     /// Poll even while paused. Failed opens remain pending and retry at most twice a second.
     /// Errors describe an individual attempt, not a terminal playback failure.
     pub fn poll_recovery(&mut self) -> Result<RecoveryStatus> {
+        if self.backend.is_suspended() {
+            return Ok(RecoveryStatus::Recovering);
+        }
         self.backend.update();
         self.recovery_pending |= self.consume_broken();
         if self.backend.is_closing() {

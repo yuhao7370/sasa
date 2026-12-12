@@ -28,6 +28,11 @@ pub trait Backend {
     /// Service non-realtime diagnostics on the manager's owning thread.
     fn update(&mut self) {}
 
+    /// The host has asked to stop output. Keep recovery pending until it returns.
+    fn is_suspended(&self) -> bool {
+        false
+    }
+
     /// A disconnected stream may still be closing on its backend's error thread.
     fn is_closing(&self) -> bool {
         false

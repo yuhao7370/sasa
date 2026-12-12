@@ -23,6 +23,7 @@ const CLOSED: u8 = 2;
 struct StreamSignals {
     phase: AtomicU8,
     broken: AtomicBool,
+    stopped_for_suspend: AtomicBool,
     error: AtomicI32,
     xruns: AtomicI32,
     buffer_frames: AtomicI32,
@@ -45,6 +46,7 @@ impl Default for OboeSettings {
 
 pub struct OboeBackend {
     settings: OboeSettings,
+    suspend: Option<fn() -> bool>,
     stream: Option<AudioStreamAsync<Output, OboeCallback>>,
     state: Option<Arc<Mutex<State>>>,
     signals: Arc<StreamSignals>,
@@ -53,9 +55,20 @@ pub struct OboeBackend {
 }
 
 impl OboeBackend {
+    /// Stop output on the next callback while the host is suspended.
+    /// The predicate runs on the real-time audio thread as well as the owner
+    /// thread. It must not block, allocate or call into the audio API.
+    /// After the predicate clears, poll_recovery reopens the stream with the
+    /// existing mixer so the host can enqueue its pause/seek before resuming.
+    pub fn with_suspension(mut self, requested: fn() -> bool) -> Self {
+        self.suspend = Some(requested);
+        self
+    }
+
     pub fn new(settings: OboeSettings) -> Self {
         Self {
             settings,
+            suspend: None,
             stream: None,
             state: None,
             signals: Arc::default(),
@@ -92,6 +105,7 @@ impl Backend for OboeBackend {
                 Arc::clone(self.state.as_ref().unwrap()),
                 Arc::clone(&signals),
                 self.settings.buffer_size.is_none(),
+                self.suspend,
             ))
             .open_stream()
             .context("failed to open Oboe output")?;
@@ -132,7 +146,17 @@ impl Backend for OboeBackend {
                 self.signals.buffer_frames.load(Ordering::Relaxed)
             );
         }
+        // A voluntary stop needs the same owner-thread restart as a
+        // disconnect, but is not an audio error.
         broken
+            || self
+                .signals
+                .stopped_for_suspend
+                .swap(false, Ordering::AcqRel)
+    }
+
+    fn is_suspended(&self) -> bool {
+        self.suspend.is_some_and(|requested| requested())
     }
 
     fn is_closing(&self) -> bool {
@@ -160,17 +184,24 @@ struct OboeCallback {
     state: Arc<Mutex<State>>,
     signals: Arc<StreamSignals>,
     auto_buffer: bool,
+    suspend: Option<fn() -> bool>,
     frames_until_poll: usize,
     previous_xruns: Option<i32>,
     xrun_supported: bool,
 }
 
 impl OboeCallback {
-    pub fn new(state: Arc<Mutex<State>>, signals: Arc<StreamSignals>, auto_buffer: bool) -> Self {
+    fn new(
+        state: Arc<Mutex<State>>,
+        signals: Arc<StreamSignals>,
+        auto_buffer: bool,
+        suspend: Option<fn() -> bool>,
+    ) -> Self {
         Self {
             state,
             signals,
             auto_buffer,
+            suspend,
             frames_until_poll: 0,
             previous_xruns: None,
             xrun_supported: true,
@@ -186,6 +217,13 @@ impl AudioOutputCallback for OboeCallback {
         stream: &mut dyn AudioOutputStreamSafe,
         frames: &mut [(f32, f32)],
     ) -> DataCallbackResult {
+        if self.suspend.is_some_and(|requested| requested()) {
+            frames.fill((0.0, 0.0));
+            self.signals
+                .stopped_for_suspend
+                .store(true, Ordering::Release);
+            return DataCallbackResult::Stop;
+        }
         let sample_rate = stream.get_sample_rate().max(1) as u32;
         let mut latency = None;
         if self.frames_until_poll <= frames.len() {
