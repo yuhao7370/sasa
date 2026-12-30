@@ -1,7 +1,7 @@
 pub use oboe::{PerformanceMode, Usage};
 use parking_lot::Mutex;
 
-use super::BackendSetup;
+use super::{BackendSetup, OutputDeviceId};
 use crate::{backend::State, Backend};
 use anyhow::{ensure, Context, Result};
 use oboe::{
@@ -48,6 +48,7 @@ pub struct OboeBackend {
     settings: OboeSettings,
     suspend: Option<fn() -> bool>,
     stream: Option<AudioStreamAsync<Output, OboeCallback>>,
+    output_device_id: Option<OutputDeviceId>,
     state: Option<Arc<Mutex<State>>>,
     signals: Arc<StreamSignals>,
     next_report: Instant,
@@ -70,6 +71,7 @@ impl OboeBackend {
             settings,
             suspend: None,
             stream: None,
+            output_device_id: None,
             state: None,
             signals: Arc::default(),
             next_report: Instant::now(),
@@ -88,6 +90,7 @@ impl Backend for OboeBackend {
         ensure!(!self.is_closing(), "previous Oboe stream is still closing");
         // Close before opening: two callbacks must not advance the same mixer.
         drop(self.stream.take());
+        self.output_device_id = None;
         if let Some(size) = self.settings.buffer_size {
             ensure!(
                 size > 0 && size <= i32::MAX as u32,
@@ -118,8 +121,9 @@ impl Backend for OboeBackend {
         signals
             .buffer_frames
             .store(stream.get_buffer_size_in_frames(), Ordering::Relaxed);
+        let device_id = stream.get_device_id();
         eprintln!("[audio/oboe] opening: device={} api={:?} rate={} burst={} buffer={} capacity={} sharing={:?} performance={:?}",
-            stream.get_device_id(), stream.get_audio_api(), stream.get_sample_rate(),
+            device_id, stream.get_audio_api(), stream.get_sample_rate(),
             stream.get_frames_per_burst(), stream.get_buffer_size_in_frames(),
             stream.get_buffer_capacity_in_frames(), stream.get_sharing_mode(),
             stream.get_performance_mode());
@@ -133,7 +137,12 @@ impl Backend for OboeBackend {
             .unwrap()
             .start()
             .context("failed to start Oboe output")?;
+        self.output_device_id = (device_id > 0).then_some(OutputDeviceId::Oboe(device_id));
         Ok(())
+    }
+
+    fn output_device_id(&self) -> Option<&OutputDeviceId> {
+        self.output_device_id.as_ref()
     }
 
     fn consume_broken(&self) -> bool {

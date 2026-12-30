@@ -11,7 +11,7 @@ use std::sync::{
     Arc,
 };
 
-use super::{BackendSetup, State};
+use super::{BackendSetup, OutputDeviceId, State};
 
 #[cfg(target_os = "windows")]
 mod windows_route;
@@ -25,6 +25,7 @@ pub struct CpalSettings {
 pub struct CpalBackend {
     settings: CpalSettings,
     stream: Option<Stream>,
+    output_device_id: Option<OutputDeviceId>,
     broken: Arc<AtomicBool>,
     state: Option<Arc<Mutex<State>>>,
     #[cfg(target_os = "windows")]
@@ -36,6 +37,7 @@ impl CpalBackend {
         Self {
             settings,
             stream: None,
+            output_device_id: None,
             broken: Arc::default(),
             state: None,
             #[cfg(target_os = "windows")]
@@ -133,16 +135,19 @@ impl Backend for CpalBackend {
     fn start(&mut self) -> Result<()> {
         // A mixer must never be advanced by two output callbacks during a route change.
         drop(self.stream.take());
+        self.output_device_id = None;
         let host = cpal::default_host();
         let device = host
             .default_output_device()
             .ok_or_else(|| anyhow!("no default output device is found"))?;
+        let device_id = device.id();
         #[cfg(target_os = "windows")]
         if self.route_monitor.is_none() {
             self.route_monitor = Some(windows_route::DefaultOutputMonitor::new(
-                device
-                    .id()
-                    .context("cannot identify default output device")?,
+                device_id
+                    .as_ref()
+                    .map_err(|err| anyhow!("cannot identify default output device: {err}"))?
+                    .clone(),
                 Arc::clone(&self.broken),
             )?);
         }
@@ -246,7 +251,12 @@ impl Backend for CpalBackend {
             config.sample_rate, config.channels, config.buffer_size
         );
         self.stream = Some(stream);
+        self.output_device_id = device_id.ok().map(OutputDeviceId::Cpal);
         Ok(())
+    }
+
+    fn output_device_id(&self) -> Option<&OutputDeviceId> {
+        self.output_device_id.as_ref()
     }
 
     fn consume_broken(&self) -> bool {

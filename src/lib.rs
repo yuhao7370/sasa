@@ -1,6 +1,6 @@
 /// Simple And Stupid Audio for Rust, optimized for low latency.
 pub mod backend;
-pub use backend::Backend;
+pub use backend::{Backend, OutputDeviceId};
 
 mod clip;
 pub use clip::AudioClip;
@@ -157,6 +157,12 @@ impl AudioManager {
 
     pub fn estimate_latency(&self) -> f32 {
         f32::from_bits(self.latency.load(Ordering::Relaxed))
+    }
+
+    /// Read the cached output identity after initialization or recovery.
+    /// This never enumerates devices or calls into a stream that may be closing.
+    pub fn output_device_id(&self) -> Option<&OutputDeviceId> {
+        self.backend.output_device_id()
     }
 
     #[inline(always)]

@@ -20,10 +20,24 @@ pub struct BackendSetup {
     pub(crate) latency_rec: LatencyRecorder,
 }
 
+/// Identity reported by the backend when it opened the output stream.
+/// Some backends expose a logical default rather than a physical endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputDeviceId {
+    #[cfg(feature = "cpal")]
+    Cpal(::cpal::DeviceId),
+    #[cfg(feature = "oboe")]
+    Oboe(i32),
+}
+
 pub trait Backend {
     fn setup(&mut self, setup: BackendSetup) -> Result<()>;
     fn start(&mut self) -> Result<()>;
     fn consume_broken(&self) -> bool;
+
+    fn output_device_id(&self) -> Option<&OutputDeviceId> {
+        None
+    }
 
     /// Service non-realtime diagnostics on the manager's owning thread.
     fn update(&mut self) {}
